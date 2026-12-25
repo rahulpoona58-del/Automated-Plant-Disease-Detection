@@ -180,8 +180,11 @@ def overlay_gradcam_on_image(
 
     base_uint8 = np.clip(img * 255.0, 0, 255).astype(np.uint8)
     h, w = base_uint8.shape[:2]
+    if h == 0 or w == 0:
+        raise ValueError(f"Image dimensions must be positive, got {(h, w)}")
 
-    hm = np.clip(np.asarray(heatmap, dtype=np.float32), 0.0, 1.0)
+    hm = np.nan_to_num(np.asarray(heatmap, dtype=np.float32), nan=0.0)
+    hm = np.clip(hm, 0.0, 1.0)
     hm_resized = cv2.resize(hm, (w, h), interpolation=cv2.INTER_LINEAR)
     hm_uint8 = np.uint8(255 * hm_resized)
 

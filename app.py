@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import html
+import io
 import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import streamlit as st
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from src.gradcam import compute_gradcam_heatmap, overlay_gradcam_on_image
 from src.predict import (
@@ -19,6 +23,7 @@ from src.predict import (
 
 EVAL_COMPARISON_PATH = Path("outputs/evaluation/model_comparison.json")
 DEFAULT_MODEL_TYPE = "resnet50_transfer"
+MAX_DISPLAY_SIZE = (768, 768)
 
 
 st.set_page_config(
@@ -51,6 +56,27 @@ def _apply_agriculture_theme() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+def _prepare_rgb_image(image: Image.Image) -> Image.Image:
+    """Apply EXIF orientation and normalize any image mode (RGBA/L/P/CMYK) to RGB."""
+    oriented = ImageOps.exif_transpose(image)
+    return oriented.convert("RGB")
+
+
+def _make_display_image(rgb_image: Image.Image) -> Image.Image:
+    """Create a memory-safe RGB preview copy preserving the original aspect ratio."""
+    preview = rgb_image.copy()
+    preview.thumbnail(MAX_DISPLAY_SIZE, Image.Resampling.BILINEAR)
+    return preview
+
+
+def _pil_to_data_uri(image: Image.Image) -> str:
+    """Encode an RGB PIL image as an inline PNG data URI for reliable st.image rendering."""
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, format="PNG")
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
 
 
 def select_best_model_type() -> str:
@@ -117,7 +143,7 @@ def main() -> None:
     uploaded_file = st.file_uploader(
         "Upload a leaf image",
         type=["jpg", "jpeg", "png"],
-        help="Supported formats: JPG, JPEG, PNG",
+        help="Supported formats: JPG, JPEG, PNG (up to 20 MB)",
     )
 
     if uploaded_file is None:
@@ -125,31 +151,43 @@ def main() -> None:
         return
 
     try:
-        pil_image = Image.open(uploaded_file)
-        pil_image.load()
+        raw_image = Image.open(uploaded_file)
+        raw_image.load()
+        rgb_image = _prepare_rgb_image(raw_image)
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         st.error(f"Invalid or unreadable image file: {exc}")
         return
 
-    with st.spinner("Analyzing leaf image and generating Grad-CAM..."):
+    display_image = _make_display_image(rgb_image)
+
+    with st.spinner("Analyzing leaf image..."):
         try:
             result = predict_image(
                 model=model,
-                image=pil_image,
+                image=rgb_image,
                 class_names=class_names,
                 model_type=model_type,
                 top_k=3,
             )
+        except Exception as exc:
+            st.error(f"Could not predict disease for this image: {exc}")
+            return
+
+    gradcam_image: Image.Image | None = None
+    gradcam_error: str | None = None
+    with st.spinner("Generating Grad-CAM heatmap..."):
+        try:
             heatmap, _, _ = compute_gradcam_heatmap(
                 model=model,
                 model_input=result["model_input"],
                 class_idx=result["predicted_index"],
                 model_type=model_type,
             )
-            gradcam_overlay = overlay_gradcam_on_image(result["rgb_01"], heatmap)
+            display_rgb_01 = np.asarray(display_image, dtype=np.float32) / 255.0
+            gradcam_overlay = overlay_gradcam_on_image(display_rgb_01, heatmap)
+            gradcam_image = Image.fromarray(gradcam_overlay)
         except Exception as exc:
-            st.error(f"Could not process this image: {exc}")
-            return
+            gradcam_error = str(exc)
 
     rec = result["recommendation"]
     confidence_pct = result["confidence"] * 100.0
@@ -157,18 +195,23 @@ def main() -> None:
     col_img, col_cam = st.columns(2)
     with col_img:
         st.subheader("Uploaded Leaf Image")
-        st.image(pil_image, use_container_width=True)
+        st.image(_pil_to_data_uri(display_image), width="stretch")
     with col_cam:
         st.subheader("Grad-CAM Heatmap")
-        st.image(gradcam_overlay, use_container_width=True)
+        if gradcam_image is not None:
+            st.image(_pil_to_data_uri(gradcam_image), width="stretch")
+        else:
+            st.warning(f"Grad-CAM heatmap could not be generated: {gradcam_error}")
 
     st.subheader("Prediction Result")
+    safe_name = html.escape(str(rec["display_name"]))
+    status_label = "Healthy" if rec["is_healthy"] else "Disease / Pest Detected"
     st.markdown(
         f"""
         <div class="result-card">
-            <strong>Condition:</strong> {rec['display_name']}<br>
+            <strong>Condition:</strong> {safe_name}<br>
             <strong>Confidence:</strong> {confidence_pct:.2f}%<br>
-            <strong>Status:</strong> {"Healthy" if rec["is_healthy"] else "Disease / Pest Detected"}
+            <strong>Status:</strong> {status_label}
         </div>
         """,
         unsafe_allow_html=True,
