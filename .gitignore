@@ -1,0 +1,43 @@
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+.pytest_cache/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Dataset and large archives
+data/
+*.zip
+*.tar.gz
+
+# Oversized training checkpoint with optimizer state (use resnet50_transfer_deploy.keras for deployment)
+models/resnet50_transfer_best.keras
+
+# Generated outputs and logs (keep class_mapping.json for cloud deployment)
+outputs/*
+!outputs/manifests/
+outputs/manifests/*
+!outputs/manifests/class_mapping.json
+*.log
+
+# Environment variables and secrets
+.env
+.streamlit/secrets.toml
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
